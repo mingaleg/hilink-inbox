@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}{{ (contact.name or contact.phone) if contact else 'SMS' }}{% endblock %}
+{% block class %}chat{% if contact or new %} open{% endif %}{% endblock %}
+{% block body %}
+<aside>
+  <header>
+    <h1><a href="/">SMS</a></h1>
+    <nav><a href="/new" class="button primary">New</a> <a href="/settings" class="button">Settings</a></nav>
+  </header>
+  <div id="list" data-part="/list/part?open={{ contact.id if contact else 0 }}">{% with open = contact.id if contact else 0 %}{% include "_list.html" %}{% endwith %}</div>
+</aside>
+<main>
+{% if contact or new %}
+  <header>
+    <a href="/" class="back" aria-label="Back to all conversations">←</a>
+    {% if contact %}
+    <h2>{{ contact.name or contact.phone }}{% if contact.name %} <span class="muted">{{ contact.phone }}</span>{% endif %}</h2>
+    <details class="rename"><summary>Name</summary>
+      <form method="post" action="/c/{{ contact.id }}/name"><input name="name" value="{{ contact.name }}" aria-label="Name" maxlength="100"> <button>Save</button></form>
+    </details>
+    {% else %}<h2>New message</h2>{% endif %}
+  </header>
+  {% if contact %}<div id="thread" data-part="/c/{{ contact.id }}/part" tabindex="0" aria-label="Messages">{% include "_thread.html" %}</div>{% else %}<div id="thread"></div>{% endif %}
+  {% if error %}<p class="error pad" role="alert">{{ error }}</p>{% endif %}
+  {% if new or can_reply %}
+  <form method="post" action="{{ '/new' if new else '/c/%d/send' % contact.id }}" class="compose" id="compose">
+    {% if new %}<input name="phone" type="tel" placeholder="Number, e.g. +44 7700 900123" aria-label="Number" value="{{ phone or '' }}" required autofocus>{% endif %}
+    <textarea name="text" rows="2" placeholder="Message" aria-label="Message" required{% if contact %} autofocus{% endif %}>{{ text or '' }}</textarea>
+    <button class="primary">Send</button>
+    <output id="count" class="muted"></output>
+  </form>
+  {% else %}<p class="muted pad">This sender is a name, not a number, so it can't be answered.</p>{% endif %}
+{% else %}
+  <p class="muted middle">Choose a conversation, or start a new one.</p>
+{% endif %}
+</main>
+<script type="application/json" id="limits">{{ limits | tojson }}</script>
+<script src="/static/chat.js"></script>
+{% endblock %}

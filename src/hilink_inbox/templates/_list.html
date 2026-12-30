@@ -1,0 +1,11 @@
+{% if modem.error %}<p class="error pad" role="alert">The modem is out of reach: {{ modem.error }}.</p>{% endif %}
+{% for c in conversations %}
+<a href="/c/{{ c.id }}" class="item"{% if c.id == open %} aria-current="page"{% endif %}>
+  <span class="who">{{ c.name or c.phone }}</span>
+  <time>{{ c.date[:10] }}</time>
+  <span class="last">{% if c.direction == 'out' %}You: {% endif %}{{ c.text[:80] }}</span>
+  {% if c.unread %}<span class="unread" aria-label="{{ c.unread }} unread">{{ c.unread }}</span>{% endif %}
+</a>
+{% else %}
+<p class="muted pad">No messages yet.</p>
+{% endfor %}

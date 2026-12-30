@@ -1,0 +1,12 @@
+{% set ns = namespace(day='') %}
+{% for m in messages %}
+{% if m.date[:10] != ns.day %}{% set ns.day = m.date[:10] %}<p class="day">{{ ns.day }}</p>{% endif %}
+<div class="bubble {{ m.direction }} {{ m.state }}">
+  <p>{{ m.text }}</p>
+  <small>{{ m.date[11:16] }}
+    {%- if m.state in ('queued', 'sending') %} · sending…
+    {%- elif m.state == 'failed' %} · <strong>not sent</strong>{% if m.error %}: {{ m.error }}{% endif %}
+    {%- elif m.state == 'unknown' %} · <strong>may not have been sent</strong>{% if m.error %}: {{ m.error }}{% endif %}
+    {%- endif %}</small>
+</div>
+{% endfor %}

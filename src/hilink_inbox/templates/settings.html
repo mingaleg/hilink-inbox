@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Settings – SMS{% endblock %}
+{% block body %}
+<main class="narrow">
+  <p><a href="/">← Messages</a></p>
+  <h1>Settings</h1>
+  {% if ok %}<p class="ok" role="status">{{ ok }}</p>{% endif %}
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+
+  <section class="card">
+    <h2>Modem</h2>
+    {% if modem.error %}<p class="error">Out of reach: {{ modem.error }}.</p>{% endif %}
+    {% if modem.storage %}
+    <p>Signal: {{ modem.signal if modem.signal is not none else 'unknown' }}{% if modem.signal is not none %} of 5{% endif %}<br>
+    Stored on the modem: {{ modem.storage.used }} of {{ modem.storage.limit }}<br>
+    Stored here: {{ total }}</p>
+    <p class="muted">From {{ clean_at }} on the modem, the oldest ones already stored here are deleted from it.</p>
+    {% elif not modem.error %}<p class="muted">Not reached yet.</p>{% endif %}
+  </section>
+
+  <section class="card">
+    <h2>Telegram</h2>
+    {% if telegram.error %}<p class="error">{{ telegram.error }}</p>{% endif %}
+    {% if telegram.chat %}
+    <p>@{{ telegram.bot }} is linked to the group <strong>{{ telegram.title }}</strong>.{% if waiting %} {{ waiting }} waiting to be delivered.{% endif %}</p>
+    <form method="post" action="/settings/unlink"><button>Turn off</button></form>
+    {% elif code %}
+    <p>@{{ telegram.bot }} is ready. To link it:</p>
+    <ol>
+      <li>Make a private Telegram group with only you in it, and turn on <strong>Topics</strong> in its settings.</li>
+      <li>Add @{{ telegram.bot }} to it, and make it an admin with <strong>Manage topics</strong>.</li>
+      <li>Send this in the group within 15 minutes: <code>/link {{ code }}</code></li>
+      <li><a href="/settings">Reload this page</a>.</li>
+    </ol>
+    <form method="post" action="/settings/unlink"><button>Use another bot</button></form>
+    {% else %}
+    <p>Make a new bot with <strong>@BotFather</strong> in Telegram, and paste its token. Don't use a bot another program already uses.</p>
+    <p class="muted">Every message, login codes included, will then also be stored by Telegram.</p>
+    <form method="post" action="/settings/token" class="stack"><label>Token <input type="password" name="token" required autocomplete="off"></label> <button class="primary">Set bot</button></form>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2>Password</h2>
+    <form method="post" action="/settings/password" class="stack">
+      <label>Current <input type="password" name="old" required autocomplete="current-password"></label>
+      <label>New <input type="password" name="password" required autocomplete="new-password"></label>
+      <label>New, again <input type="password" name="confirm" required autocomplete="new-password"></label>
+      <button>Change</button>
+    </form>
+    <form method="post" action="/logout"><button>Sign out</button></form>
+  </section>
+</main>
+{% endblock %}

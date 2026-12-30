@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hilink-inbox"
+version = "0.1.0"
+description = "Keep a Huawei HiLink modem's SMS, as conversations on a web page and in Telegram"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi",
+  "httpx",
+  "huawei-lte-api",
+  "itsdangerous",
+  "jinja2",
+  "python-multipart",
+  "uvicorn",
+]
+
+[project.scripts]
+hilink-inbox = "hilink_inbox.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+hilink_inbox = ["templates/*", "static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
