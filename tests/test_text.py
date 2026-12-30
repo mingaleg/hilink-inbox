@@ -1,6 +1,6 @@
 import pytest
 
-from hilink_inbox.text import can_reply, normalize, problem, size, split_number
+from hilink_inbox.text import can_reply, cost, fits, normalize, prepare, problem, size, split, split_number
 
 
 @pytest.mark.parametrize(
@@ -46,6 +46,37 @@ def test_size():
     assert size("abc€") == (5, 612)
     assert size("привет") == (6, 268)
     assert size("👍") == (2, 268)
-    assert problem("a" * 612) is None and "at most 612" in problem("a" * 613)
-    assert "at most 268" in problem("я" * 269)
     assert problem("  ") == "The message is empty."
+    assert problem("a" * 6120) is None and "too long" in problem("a" * 6121)
+
+
+def test_lookalikes():
+    assert prepare("“It’s” – fine…\u00a0ok") == '"It\'s" - fine... ok'
+    # No use if something else needs the special alphabet anyway.
+    assert prepare("“да”") == "“да”"
+    family = "👩\u200d👩\u200d👧"
+    assert prepare(family) == family
+
+
+def test_split():
+    assert split("short") == ["short"]
+    text = " ".join(f"слово{i}" for i in range(120))
+    parts = split(text)
+    assert " ".join(parts) == text and all(map(fits, parts)) and len(parts) == 4
+    assert split("a" * 700) == ["a" * 612, "a" * 88]
+    # Plain text before the first emoji still gets its larger size.
+    parts = split("word " * 122 + "👍 " + "word " * 50)
+    assert all(map(fits, parts)) and "".join(parts).replace(" ", "") == "word" * 122 + "👍" + "word" * 50
+
+
+@pytest.mark.parametrize("sign", ["👩\u200d👩\u200d👧", "👍🏽", "🇬🇧", "e\u0301"])
+def test_split_does_not_break_a_character(sign):
+    for before in range(250, 270):
+        parts = split("я" * before + sign * 3 + "я" * 200)
+        assert "".join(parts) == "я" * before + sign * 3 + "я" * 200 and all(map(fits, parts))
+        assert sum(p.count(sign) for p in parts) == 3
+
+
+def test_cost():
+    assert [cost("a" * n) for n in (1, 160, 161, 306, 307, 612, 613)] == [1, 1, 2, 2, 3, 4, 5]
+    assert [cost("я" * n) for n in (70, 71, 134, 135, 268)] == [1, 2, 2, 3, 4]

@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from .modem import Sms_, now
-from .text import normalize
+from .text import normalize, prepare, split
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS contacts (
@@ -33,7 +33,15 @@ CREATE TABLE IF NOT EXISTS messages (
     read INTEGER NOT NULL DEFAULT 1,
     modem_index INTEGER,
     on_modem INTEGER NOT NULL DEFAULT 0,
-    telegram_id INTEGER UNIQUE    -- the Telegram message asking for it
+    telegram_id INTEGER UNIQUE,   -- the Telegram message asking for it; on the last part of a split one
+    batch INTEGER                 -- parts of one text: the id of the first
+);
+-- Long texts written in Telegram, waiting for a yes.
+CREATE TABLE IF NOT EXISTS asks (
+    telegram_id INTEGER PRIMARY KEY,
+    contact_id INTEGER NOT NULL REFERENCES contacts(id),
+    text TEXT NOT NULL,
+    created REAL NOT NULL
 );
 -- The modem reuses an index once its message is deleted, so it needs the date.
 CREATE UNIQUE INDEX IF NOT EXISTS message_identity
@@ -58,6 +66,8 @@ class Db:
         self.to_deliver = threading.Event()  # something for Telegram
         with self.write() as c:
             c.executescript(SCHEMA)
+            if "batch" not in {r["name"] for r in c.execute("PRAGMA table_info(messages)")}:
+                c.execute("ALTER TABLE messages ADD COLUMN batch INTEGER")
 
     @property
     def conn(self) -> sqlite3.Connection:
@@ -175,20 +185,38 @@ class Db:
         ).fetchone()
 
     def queue(self, contact_id: int, text: str, source: str, telegram_id: int | None = None) -> int | None:
-        """None if that Telegram message was queued before."""
+        """The first message's id, or None if that Telegram message was queued before."""
+        parts = split(prepare(text))
+        first = None
         with self.write() as c:
-            row = c.execute(
-                "INSERT INTO messages (contact_id, direction, text, date, created, state, source, telegram_id)"
-                " VALUES (?, 'out', ?, ?, ?, 'queued', ?, ?) ON CONFLICT (telegram_id) DO NOTHING RETURNING id",
-                (contact_id, text, now(), time.time(), source, telegram_id),
-            ).fetchone()
+            if telegram_id and c.execute("SELECT 1 FROM messages WHERE telegram_id = ?", (telegram_id,)).fetchone():
+                return None
+            for n, part in enumerate(parts, 1):
+                id = c.execute(
+                    "INSERT INTO messages (contact_id, direction, text, date, created, state, source, telegram_id, batch)"
+                    " VALUES (?, 'out', ?, ?, ?, 'queued', ?, ?, ?)",
+                    (contact_id, part, now(), time.time(), source, telegram_id if n == len(parts) else None, first),
+                ).lastrowid
+                if n == 1 and len(parts) > 1:
+                    first = id
+                    c.execute("UPDATE messages SET batch = id WHERE id = ?", (id,))
         self.changed.set()
-        return row["id"] if row else None
+        return first or id
+
+    def drop_rest(self, batch: int, error: str) -> None:
+        """Without a part that failed, the rest would only confuse."""
+        for m in self.all("SELECT id FROM messages WHERE batch = ? AND state = 'queued'", batch):
+            self.finish(m["id"], "failed", error)
 
     def finish(self, message_id: int, state: str, error: str | None) -> None:
         with self.write() as c:
-            c.execute("UPDATE messages SET state = ?, error = ? WHERE id = ?", (state, error, message_id))
-            self._deliver(c, message_id=message_id)
+            m = c.execute(
+                "UPDATE messages SET state = ?, error = ? WHERE id = ? RETURNING source, telegram_id",
+                (state, error, message_id),
+            ).fetchone()
+            # A text written in Telegram is answered once, at its last part.
+            if m["source"] != "telegram" or m["telegram_id"] or state == "unknown":
+                self._deliver(c, message_id=message_id)
 
     def _deliver(self, c: sqlite3.Connection, message_id: int | None = None, alert: str | None = None) -> None:
         if self.telegram_linked:

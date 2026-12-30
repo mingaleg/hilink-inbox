@@ -18,7 +18,7 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from .db import Db
 from .telegram import Bot, BotError, Deliverer, Receiver, new_link_code, unlink
-from .text import GSM, GSM_EXTENDED, MAX_GSM, MAX_UNICODE, can_reply, normalize, problem
+from .text import ASK_FROM, can_reply, cost, normalize, prepare, problem
 from .worker import Worker
 
 HERE = Path(__file__).parent
@@ -169,13 +169,19 @@ def create_app(db: Db, worker: Worker, bot: Bot, background: bool = True) -> Fas
         return {
             "conversations": conversations(),
             "modem": worker.status,
-            "limits": {
-                "gsm": MAX_GSM,
-                "unicode": MAX_UNICODE,
-                "plain": "".join(sorted(GSM)),
-                "double": "".join(sorted(GSM_EXTENDED)),
-            },
         }
+
+    def to_confirm(text: str, confirmed: str) -> int | None:
+        """How many SMS it is, if that is a lot and this is not the go-ahead for just that many."""
+        n = cost(prepare(text))
+        return n if n >= ASK_FROM and confirmed != str(n) else None
+
+    @app.post("/count", dependencies=[Depends(signed_in)])
+    def count(text: str = Form("")) -> PlainTextResponse:
+        if not text.strip():
+            return PlainTextResponse("")
+        n = cost(prepare(text))
+        return PlainTextResponse(problem(text) or f"{len(text)} characters, {n} SMS")
 
     def contact_or_404(contact_id: int):
         contact = db.one("SELECT * FROM contacts WHERE id = ?", contact_id)
@@ -199,13 +205,16 @@ def create_app(db: Db, worker: Worker, bot: Bot, background: bool = True) -> Fas
         return page(request, "chat.html", contact=None, new=True, **common())
 
     @app.post("/new", dependencies=[Depends(signed_in)])
-    def new(request: Request, phone: str = Form(), text: str = Form()):
+    def new(request: Request, phone: str = Form(), text: str = Form(), confirmed: str = Form("")):
+        text = text.replace("\r\n", "\n")
         number = normalize(phone, db.country_code)
         wrong = problem(text) if can_reply(number) else "That is not a phone number."
         if wrong:
             return page(request, "chat.html", 400, contact=None, new=True, error=wrong, phone=phone, text=text, **common())
+        if n := to_confirm(text, confirmed):
+            return page(request, "chat.html", contact=None, new=True, confirm=n, phone=phone, text=text, **common())
         contact = db.contact(number)["id"]
-        db.queue(contact, text.replace("\r\n", "\n"), "web")
+        db.queue(contact, text, "web")
         return go(f"/c/{contact}")
 
     # Changing parts of the page, fetched every few seconds.
@@ -222,12 +231,14 @@ def create_app(db: Db, worker: Worker, bot: Bot, background: bool = True) -> Fas
         return page(request, "chat.html", **thread(contact_id), **common())
 
     @app.post("/c/{contact_id}/send", dependencies=[Depends(signed_in)])
-    def send(request: Request, contact_id: int, text: str = Form("")):
+    def send(request: Request, contact_id: int, text: str = Form(""), confirmed: str = Form("")):
         contact = contact_or_404(contact_id)
         text = text.replace("\r\n", "\n")
         wrong = problem(text) if can_reply(contact["phone"]) else "This sender can't be answered."
         if wrong:
             return page(request, "chat.html", 400, error=wrong, text=text, **thread(contact_id), **common())
+        if n := to_confirm(text, confirmed):
+            return page(request, "chat.html", confirm=n, text=text, **thread(contact_id), **common())
         db.queue(contact_id, text, "web")
         return go(f"/c/{contact_id}")
 

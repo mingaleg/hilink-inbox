@@ -235,7 +235,7 @@ def test_what_cannot_be_sent(db, tg, linked, receiver, bot):
     tg.topics |= {7, 8}
     tg.write("hello?", 7)
     tg.write("old", 8, age=3600)
-    tg.write("x" * 700, 8)
+    tg.write("x" * 7000, 8)
     tg.write(None, 8, photo=[{}])
     tg.write(None, 8, forum_topic_edited={})
     tg.write("/send nobody hi")
@@ -246,6 +246,73 @@ def test_what_cannot_be_sent(db, tg, linked, receiver, bot):
     assert len(said) == 6
     for text, part in zip(said, ["can't be answered", "not running", "too long", "Only text", "Which number", "/new"]):
         assert part in text
+
+
+@pytest.fixture
+def topic(db, tg):
+    with db.write() as c:
+        c.execute("UPDATE contacts SET topic_id = 8 WHERE id = ?", (db.contact(ME)["id"],))
+    tg.topics.add(8)
+    return 8
+
+
+def press(tg, data, user=USER, chat=CHAT):
+    q = {"id": "q", "from": {"id": user}, "data": data, "message": {"message_id": 5, "chat": {"id": chat}}}
+    tg.updates.append({"update_id": len(tg.updates) + 1, "callback_query": q})
+
+
+def buttons(tg):
+    [markup] = [p["reply_markup"] for m, p in tg.calls if "reply_markup" in p]
+    return {b["text"]: b["callback_data"] for b in markup["inline_keyboard"][0]}
+
+
+def test_long_text_is_asked_about(db, tg, linked, receiver, deliverer, running, fake, topic):
+    text = "a" * 1500
+    asked = tg.write(text, topic)
+    receiver.fetch()
+    assert outgoing(db) == [] and "10 SMS" in tg.said()[0][0]
+    yes = buttons(tg)["Send 10 SMS"]
+    press(tg, yes, user=666)
+    press(tg, yes, chat=-7)
+    receiver.fetch()
+    assert outgoing(db) == []
+    press(tg, yes)
+    press(tg, yes)
+    receiver.fetch()
+    running.send_queued()
+    assert "".join(r["Content"] for r in fake.sent) == text and len(fake.sent) == 3
+    deliverer.deliver()
+    # One answer for the whole text, and it is not repeated in the topic.
+    assert [p["message_id"] for m, p in tg.calls if m == "setMessageReaction"] == [asked]
+    assert len(tg.said()) == 1
+
+
+def test_long_text_cancelled_or_too_late(db, tg, linked, receiver, topic):
+    first, second = tg.write("a" * 1500, topic), tg.write("b" * 1500, topic)
+    receiver.fetch()
+    press(tg, f"cancel:{first}")
+    with db.write() as c:
+        c.execute("UPDATE asks SET created = 0 WHERE telegram_id = ?", (second,))
+    press(tg, f"send:{second}")
+    press(tg, "nonsense")
+    receiver.fetch()
+    assert outgoing(db) == [] and db.all("SELECT * FROM asks") == []
+    assert [p["text"][:9] for m, p in tg.calls if m == "editMessageText"] == ["Cancelled", "Not sent:"]
+
+
+def test_five_sms_are_not_asked_about(db, tg, linked, receiver, topic):
+    tg.write("“" + "a" * 700 + "”", topic)
+    receiver.fetch()
+    assert tg.said() == [] and [len(t) for _, t, _ in outgoing(db)] == [612, 90]
+
+
+def test_failed_part_is_reported_once(db, tg, linked, receiver, deliverer, running, fake, topic):
+    tg.write("a" * 700, topic)
+    receiver.fetch()
+    fake.send_mode = "reject"
+    running.send_queued()
+    deliverer.deliver()
+    assert [t for t, _ in tg.said()] == ["⚠️ Not sent: an earlier part of this text was not sent."]
 
 
 def test_deleted_topic_is_made_again(db, tg, linked, running, fake, deliverer):

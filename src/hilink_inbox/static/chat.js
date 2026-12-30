@@ -21,27 +21,27 @@ const tick = () => { if (!document.hidden) parts.forEach((p) => refresh(p).catch
 setInterval(tick, 3000);
 document.addEventListener("visibilitychange", tick);
 
-// How much of the message still fits, counted as the server does.
+// What it will cost, asked of the server so that it is what will be sent.
 const compose = document.getElementById("compose");
 if (compose) {
-  const limits = JSON.parse(document.getElementById("limits").textContent);
-  const plain = new Set(limits.plain), double = new Set(limits.double);
-  const { text } = compose.elements, count = document.getElementById("count");
-  const update = () => {
-    const chars = [...text.value];
-    const gsm = chars.every((c) => plain.has(c) || double.has(c));
-    const used = gsm ? chars.length + chars.filter((c) => double.has(c)).length : text.value.length;
-    const [one, many, max] = gsm ? [160, 153, limits.gsm] : [70, 67, limits.unicode];
-    const n = used <= one ? 1 : Math.ceil(used / many);
-    count.textContent = used ? `${used} of ${max}, sent as ${n} message${n > 1 ? "s" : ""}` : "";
-    count.classList.toggle("over", used > max);
+  const { text, confirmed } = compose.elements, count = document.getElementById("count");
+  const button = compose.querySelector("button");
+  let timer;
+  const update = async () => {
+    const response = await fetch("/count", { method: "POST", body: new URLSearchParams({ text: text.value }) });
+    if (response.ok) count.textContent = await response.text();
   };
-  text.addEventListener("input", update);
-  update();
+  const changed = () => { clearTimeout(timer); timer = setTimeout(() => update().catch(() => {}), 250); };
+  text.addEventListener("input", () => {
+    changed();
+    confirmed.value = ""; // the go-ahead was for the text as it was
+    button.textContent = "Send";
+  });
+  if (text.value) changed();
   text.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); compose.requestSubmit(); }
   });
   // A double click must not send twice.
-  compose.addEventListener("submit", () => { compose.querySelector("button").disabled = true; });
-  addEventListener("pageshow", () => { compose.querySelector("button").disabled = false; });
+  compose.addEventListener("submit", () => { button.disabled = true; });
+  addEventListener("pageshow", () => { button.disabled = false; });
 }

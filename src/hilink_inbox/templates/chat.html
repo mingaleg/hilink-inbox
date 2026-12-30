@@ -22,11 +22,13 @@
   </header>
   {% if contact %}<div id="thread" data-part="/c/{{ contact.id }}/part" tabindex="0" aria-label="Messages">{% include "_thread.html" %}</div>{% else %}<div id="thread"></div>{% endif %}
   {% if error %}<p class="error pad" role="alert">{{ error }}</p>{% endif %}
+  {% if confirm %}<p class="pad" role="alert"><strong>This is long: it will count as {{ confirm }} SMS.</strong> Press Send again to confirm, or shorten it.</p>{% endif %}
   {% if new or can_reply %}
   <form method="post" action="{{ '/new' if new else '/c/%d/send' % contact.id }}" class="compose" id="compose">
     {% if new %}<input name="phone" type="tel" placeholder="Number, e.g. +44 7700 900123" aria-label="Number" value="{{ phone or '' }}" required autofocus>{% endif %}
     <textarea name="text" rows="2" placeholder="Message" aria-label="Message" required{% if contact %} autofocus{% endif %}>{{ text or '' }}</textarea>
-    <button class="primary">Send</button>
+    <input type="hidden" name="confirmed" value="{{ confirm or '' }}">
+    <button class="primary">{{ 'Send %d SMS' % confirm if confirm else 'Send' }}</button>
     <output id="count" class="muted"></output>
   </form>
   {% else %}<p class="muted pad">This sender is a name, not a number, so it can't be answered.</p>{% endif %}
@@ -34,6 +36,5 @@
   <p class="muted middle">Choose a conversation, or start a new one.</p>
 {% endif %}
 </main>
-<script type="application/json" id="limits">{{ limits | tojson }}</script>
 <script src="/static/chat.js"></script>
 {% endblock %}

@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 
 from .db import Db
-from .text import can_reply, problem, split_number
+from .text import ASK_FROM, can_reply, cost, prepare, problem, split_number
 from .worker import STALE, Worker
 
 log = logging.getLogger(__name__)
@@ -56,8 +56,9 @@ class Bot:
             )
         return answer["result"]
 
-    def say(self, text: str, topic: int | None = None, reply_to: int | None = None) -> None:
+    def say(self, text: str, topic: int | None = None, reply_to: int | None = None, **more: Any) -> None:
         params: dict[str, Any] = {
+            **more,
             "chat_id": int(self.db.get("telegram_chat") or 0),
             "text": text[:4096],
             "link_preview_options": {"is_disabled": True},
@@ -82,6 +83,7 @@ def unlink(db: Db) -> None:
             db.set(key, None)
         c.execute("UPDATE contacts SET topic_id = NULL, topic_name = NULL")
         c.execute("DELETE FROM deliveries")
+        c.execute("DELETE FROM asks")
 
 
 class Receiver(threading.Thread):
@@ -108,10 +110,12 @@ class Receiver(threading.Thread):
 
     def fetch(self, wait: int = 0) -> None:
         offset = int(self.db.get("telegram_offset") or 0)
-        for update in self.bot.call("getUpdates", offset=offset, timeout=wait, allowed_updates=["message"]):
+        for update in self.bot.call("getUpdates", offset=offset, timeout=wait, allowed_updates=["message", "callback_query"]):
             try:
                 if "message" in update:
                     self.handle(update["message"])
+                elif "callback_query" in update:
+                    self.pressed(update["callback_query"])
             except BotError as e:
                 log.warning("telegram: could not answer: %s", e)
             self.db.set("telegram_offset", update["update_id"] + 1)
@@ -188,10 +192,54 @@ class Receiver(threading.Thread):
             return self.reply(m, f"Not sent. {wrong}")
         if time.time() - m["date"] > STALE:
             return self.reply(m, "Not sent: this was written while the app was not running. Send it again if it still matters.")
+        n = cost(prepare(text))
+        if n >= ASK_FROM:
+            return self.ask(m, contact, text, n)
         self.db.queue(contact["id"], text, "telegram", m["message_id"])
 
-    def reply(self, m: dict, text: str) -> None:
-        self.bot.say(text, m.get("message_thread_id") if m.get("is_topic_message") else None, m["message_id"])
+    def ask(self, m: dict, contact: sqlite3.Row, text: str, n: int) -> None:
+        id = m["message_id"]
+        with self.db.write() as c:
+            c.execute("DELETE FROM asks WHERE created < ?", (time.time() - STALE,))
+            c.execute("INSERT OR IGNORE INTO asks VALUES (?, ?, ?, ?)", (id, contact["id"], text, time.time()))
+        self.reply(
+            m,
+            f"This is long: it will count as {n} SMS. Send it to {contact['name'] or contact['phone']}?",
+            reply_markup={
+                "inline_keyboard": [
+                    [
+                        {"text": f"Send {n} SMS", "callback_data": f"send:{id}"},
+                        {"text": "Cancel", "callback_data": f"cancel:{id}"},
+                    ]
+                ]
+            },
+        )
+
+    def pressed(self, q: dict) -> None:
+        question = q.get("message") or {}
+        chat = (question.get("chat") or {}).get("id")
+        if str(chat) != self.db.get("telegram_chat") or str(q["from"]["id"]) != self.db.get("telegram_user"):
+            return
+        action, _, id = (q.get("data") or "").partition(":")
+        with self.db.write() as c:
+            asked = c.execute(
+                "DELETE FROM asks WHERE telegram_id = ? RETURNING *", (int(id) if id.isdigit() else 0,)
+            ).fetchone()
+            if not asked:
+                outcome = None  # pressed twice
+            elif action != "send":
+                outcome = "Cancelled. Nothing was sent."
+            elif time.time() - asked["created"] > STALE:
+                outcome = "Not sent: the question is more than 15 minutes old. Send the text again if it still matters."
+            else:
+                self.db.queue(asked["contact_id"], asked["text"], "telegram", asked["telegram_id"])
+                outcome = f"Sending {cost(prepare(asked['text']))} SMS."
+        self.bot.call("answerCallbackQuery", callback_query_id=q["id"])
+        if outcome:
+            self.bot.call("editMessageText", chat_id=chat, message_id=question["message_id"], text=outcome)
+
+    def reply(self, m: dict, text: str, **more: Any) -> None:
+        self.bot.say(text, m.get("message_thread_id") if m.get("is_topic_message") else None, m["message_id"], **more)
 
     def status(self) -> str:
         s = self.worker.status

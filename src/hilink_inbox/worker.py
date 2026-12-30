@@ -73,38 +73,50 @@ class Worker(threading.Thread):
     # sending
 
     def send_queued(self) -> None:
-        for m in self.db.all(
-            "SELECT m.*, c.phone FROM messages m JOIN contacts c ON c.id = m.contact_id"
-            " WHERE m.state = 'queued' ORDER BY m.id"
-        ):
-            if self.stopping.is_set():
+        while not self.stopping.is_set():
+            m = self.db.one(
+                "SELECT m.*, c.phone FROM messages m JOIN contacts c ON c.id = m.contact_id"
+                " WHERE m.state = 'queued' ORDER BY m.id LIMIT 1"
+            )
+            if not m or not self._send(m):
                 return
-            if time.time() - m["created"] > STALE:
-                self.db.finish(m["id"], "failed", m["error"] or "it waited too long and was not sent")
-                continue
-            sent = self.db.one(
+
+    def _send(self, m) -> bool:
+        """False if the modem can't be asked now."""
+
+        def failed(error: str) -> bool:
+            self.db.finish(m["id"], "failed", error)
+            if m["batch"]:
+                self.db.drop_rest(m["batch"], "an earlier part of this text was not sent")
+            return True
+
+        if time.time() - m["created"] > STALE:
+            return failed(m["error"] or "it waited too long and was not sent")
+        if m["batch"] in (None, m["id"]):  # for a split text, make room for all of it before starting
+            recent = self.db.one(
                 "SELECT count(*) AS n FROM messages WHERE direction = 'out' AND source != 'modem'"
                 " AND state != 'queued' AND created > ?",
                 time.time() - 3600,
             )
-            if sent and sent["n"] >= self.per_hour:
-                self.db.finish(m["id"], "failed", f"more than {self.per_hour} messages in an hour")
-                continue
-            date = now()
+            parts = self.db.one("SELECT count(*) AS n FROM messages WHERE batch = ?", m["id"])
+            if recent["n"] + max(1, parts["n"]) > self.per_hour:
+                return failed(f"more than {self.per_hour} messages in an hour")
+        date = now()
+        with self.db.write() as c:
+            c.execute("UPDATE messages SET state = 'sending', date = ? WHERE id = ?", (date, m["id"]))
+        try:
+            self.modem.send(m["phone"], m["text"], date)
+        except Unreachable as e:
             with self.db.write() as c:
-                c.execute("UPDATE messages SET state = 'sending', date = ? WHERE id = ?", (date, m["id"]))
-            try:
-                self.modem.send(m["phone"], m["text"], date)
-            except Unreachable as e:
-                with self.db.write() as c:
-                    c.execute("UPDATE messages SET state = 'queued', error = ? WHERE id = ?", (str(e), m["id"]))
-                return  # the next poll comes back to it
-            except Rejected as e:
-                self.db.finish(m["id"], "failed", str(e))
-            except Unknown as e:
-                self.db.finish(m["id"], "unknown", str(e))
-            else:
-                self.db.finish(m["id"], "sent", None)
+                c.execute("UPDATE messages SET state = 'queued', error = ? WHERE id = ?", (str(e), m["id"]))
+            return False  # the next poll comes back to it
+        except Rejected as e:
+            return failed(str(e))
+        except Unknown as e:
+            self.db.finish(m["id"], "unknown", str(e))
+        else:
+            self.db.finish(m["id"], "sent", None)
+        return True
 
     # importing
 

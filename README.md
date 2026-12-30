@@ -8,9 +8,11 @@ conversations: on a web page, and in Telegram. Both can send, to any number.
   start is imported as history.
 - **Cleaning up:** from 300 messages on the modem, the oldest are deleted from it down to 200, but only
   ones stored here exactly as they are there. An E3372 holds 500.
-- **Sending:** up to 612 characters, or 268 with emoji or other special ones, as the modem allows. If the
-  modem doesn't say how a message ended, it is marked "may not have been sent" and never sent again by
-  itself. At most 30 an hour.
+- **Sending:** the modem takes 612 characters at once, or 268 with emoji or other special ones. Longer
+  texts are split between words, and curly quotes, long dashes and the like are made plain if that makes
+  more fit. From 6 SMS it asks first. If a part fails, the rest isn't sent.
+- **No doubles:** if the modem doesn't say how a message ended, it is marked "may not have been sent" and never sent again by
+  itself. At most 30 messages an hour.
 - **Telegram:** a private group with a topic per contact. Write in a topic to text that contact. In
   General: `/new <number> [name]`, `/send <number> <text>`, `/status`.
 

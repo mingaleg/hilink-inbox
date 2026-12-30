@@ -84,10 +84,24 @@ def test_conversation(me, db, running, fake):
 
 def test_new_message(me, db):
     assert me.post("/new", data={"phone": "nobody", "text": "x"}).status_code == 400
-    refused = me.post("/new", data={"phone": ME, "text": "я" * 300})
-    assert refused.status_code == 400 and "я" * 300 in refused.text
+    refused = me.post("/new", data={"phone": ME, "text": "я" * 3000})
+    assert refused.status_code == 400 and "я" * 3000 in refused.text
     assert me.post("/new", data={"phone": "07700 900001", "text": "x"}).status_code == 303
     assert db.contact(ME)["id"] == 1
+
+
+def test_long_text_needs_a_second_yes(me, db):
+    text = "я" * 600
+    asked = me.post("/new", data={"phone": ME, "text": text})
+    assert asked.status_code == 200 and "count as 9 SMS" in asked.text and text in asked.text
+    # The go-ahead is for that many, not for whatever is sent next.
+    assert "count as 9 SMS" in me.post("/new", data={"phone": ME, "text": text, "confirmed": "6"}).text
+    assert db.all("SELECT * FROM messages") == []
+    assert me.post("/new", data={"phone": ME, "text": text, "confirmed": "9"}).status_code == 303
+    assert len(db.all("SELECT * FROM messages")) == 3
+    assert "count as 9 SMS" in me.post("/c/1/send", data={"text": text}).text
+    assert me.post("/count", data={"text": text}).text == "600 characters, 9 SMS"
+    assert me.post("/count", data={"text": "“hi”"}).text == "4 characters, 1 SMS"
 
 
 def test_names_cannot_be_answered(me, db, running, fake):

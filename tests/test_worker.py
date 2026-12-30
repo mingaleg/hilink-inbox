@@ -140,6 +140,52 @@ def test_stale_and_too_many(running, db, fake):
     assert [m["state"] for m in rows(db)] == ["failed", "sent", "sent", "failed"]
 
 
+def test_long_text_goes_in_parts(running, db, fake):
+    text = " ".join(f"слово{i}" for i in range(120))
+    send(db, text)
+    send(db, "after")
+    running.send_queued()
+    assert " ".join(r["Content"] for r in fake.sent[:4]) == text and fake.sent[4]["Content"] == "after"
+    running.poll()
+    assert [m["state"] for m in rows(db)] == ["sent"] * 5
+
+
+def test_after_a_failed_part_the_rest_stays(running, db, fake):
+    send(db, "a" * 1500)
+    send(db, "another")
+    fake.send_mode = "reject"
+    real = running.modem.send
+
+    def once(*args):
+        try:
+            real(*args)
+        finally:
+            fake.send_mode = "ok"
+
+    running.modem.send = once
+    running.send_queued()
+    assert [m["state"] for m in rows(db)] == ["failed", "failed", "failed", "sent"]
+    assert [r["Content"] for r in fake.sent] == ["another"]
+
+
+def test_parts_are_not_started_if_they_do_not_all_fit_the_hour(running, db, fake):
+    running.per_hour = 3
+    send(db, "one")
+    send(db, "a" * 1500)
+    running.send_queued()
+    assert [m["state"] for m in rows(db)] == ["sent", "failed", "failed", "failed"]
+
+
+def test_old_database_gets_the_new_column(tmp_path):
+    from hilink_inbox.db import Db
+
+    path = str(tmp_path / "old.db")
+    db = Db(path)
+    db.conn.execute("ALTER TABLE messages DROP COLUMN batch")
+    db = Db(path)
+    assert send(db, "a" * 700) == 1 and [m["batch"] for m in rows(db)] == [1, 1]
+
+
 def fill(fake, n):
     for i in range(n):
         fake.add(ME, f"m{i}", f"2026-01-01 {i // 3600:02}:{i // 60 % 60:02}:{i % 60:02}")
