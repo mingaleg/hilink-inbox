@@ -18,6 +18,7 @@ from .worker import STALE, Worker
 log = logging.getLogger(__name__)
 
 LINK_VALID = 15 * 60
+NEEDS = "The bot must be an admin of the group with the “Manage topics” right."
 HELP = (
     "Write in a contact's topic to text them. Here:\n"
     "/new +447700900123 Name – open a topic for a number (the name is optional)\n"
@@ -77,7 +78,7 @@ def new_link_code(db: Db) -> str:
 
 def unlink(db: Db) -> None:
     with db.write() as c:
-        for key in ("telegram_chat", "telegram_user", "telegram_error"):
+        for key in ("telegram_chat", "telegram_user", "telegram_error", "telegram_blocked"):
             db.set(key, None)
         c.execute("UPDATE contacts SET topic_id = NULL, topic_name = NULL")
         c.execute("DELETE FROM deliveries")
@@ -151,6 +152,9 @@ class Receiver(threading.Thread):
                 "sendMessage", chat_id=chat["id"], text="Turn on Topics in this group's settings, then send /link again."
             )
             return
+        if not self.may_manage_topics(chat["id"]):
+            self.bot.call("sendMessage", chat_id=chat["id"], text=f"Not linked yet. {NEEDS} Then send /link again.")
+            return
         with self.db.write():
             unlink(self.db)
             self.db.set("telegram_chat", chat["id"])
@@ -158,6 +162,11 @@ class Receiver(threading.Thread):
             self.db.set("telegram_title", chat.get("title") or "")
             self.db.set("link_code", None)
         self.bot.say("Linked. New text messages will arrive here.\n\n" + HELP)
+
+    def may_manage_topics(self, chat: int) -> bool:
+        me = int((self.db.get("telegram_token") or "0").partition(":")[0])
+        member = self.bot.call("getChatMember", chat_id=chat, user_id=me)
+        return member.get("status") == "administrator" and bool(member.get("can_manage_topics"))
 
     def to_number(self, m: dict, command: str, rest: str) -> None:
         phone, text = split_number(rest, self.db.country_code)
@@ -188,8 +197,17 @@ class Receiver(threading.Thread):
         s = self.worker.status
         if s.error or not s.storage:
             return f"Modem: {s.error or 'not reached yet'}."
+        waiting = self.db.one("SELECT count(*) AS n FROM deliveries")
+        blocked = self.db.get("telegram_blocked")
         signal = f"{s.signal} of 5" if s.signal is not None else "unknown"
-        return f"Modem: fine. Signal: {signal}. Stored on it: {s.storage.used} of {s.storage.limit} messages."
+        return f"Modem: fine. Signal: {signal}. Stored on it: {s.storage.used} of {s.storage.limit} messages." + (
+            f"\n{blocked} ({waiting['n']} waiting)" if blocked and waiting else ""
+        )
+
+
+def lacks_rights(e: BotError) -> bool:
+    """Something only the group's owner can put right."""
+    return e.code == 403 or "not enough rights" in str(e) or "CHAT_ADMIN_REQUIRED" in str(e)
 
 
 def ensure_topic(bot: Bot, contact_id: int) -> int:
@@ -224,8 +242,11 @@ class Deliverer(threading.Thread):
             try:
                 if self.db.telegram_linked:
                     self.deliver()
+                    self.db.set("telegram_blocked", None)
             except BotError as e:
                 log.warning("telegram: %s", e)
+                if lacks_rights(e):
+                    self.db.set("telegram_blocked", f"Messages are waiting: Telegram says “{e}”. {NEEDS}")
                 pause = max(e.retry_after, 10)
                 self.stopping.wait(pause)
             except Exception:
@@ -246,8 +267,8 @@ class Deliverer(threading.Thread):
             try:
                 self.one(d)
             except BotError as e:
-                if e.code != 400:
-                    raise
+                if e.code != 400 or lacks_rights(e):
+                    raise  # keep it, and try again later
                 if d["attempts"] < 3:
                     with self.db.write() as c:
                         c.execute("UPDATE deliveries SET attempts = attempts + 1 WHERE id = ?", (d["id"],))

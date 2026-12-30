@@ -15,6 +15,7 @@ class FakeTelegram:
     def __init__(self):
         self.calls, self.updates, self.topics, self.refuse = [], [], set(), {}
         self.next_id = 100
+        self.member = {"status": "administrator", "can_manage_topics": True}
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -39,6 +40,9 @@ class FakeTelegram:
             return {"ok": False, "error_code": code, "description": text}
         if method == "getUpdates":
             return {"ok": True, "result": [u for u in self.updates if u["update_id"] >= p["offset"]]}
+        if method == "getChatMember":
+            assert p["user_id"] == 123
+            return {"ok": True, "result": self.member}
         if p.get("message_thread_id") and p["message_thread_id"] not in self.topics:
             return {"ok": False, "error_code": 400, "description": "Bad Request: message thread not found"}
         self.calls.append((method, p))
@@ -73,7 +77,7 @@ def tg():
 
 @pytest.fixture
 def bot(db, tg):
-    db.set("telegram_token", "secret-token")
+    db.set("telegram_token", "123:secret-token")
     return Bot(db, tg.url)
 
 
@@ -111,6 +115,41 @@ def test_link_needs_the_code(db, tg, receiver):
     tg.write(f"/link {code}", user=666, chat=-1)
     receiver.fetch()
     assert db.get("telegram_user") == str(USER)
+
+
+@pytest.mark.parametrize("member", [{"status": "member"}, {"status": "administrator", "can_manage_topics": False}])
+def test_link_needs_the_right_to_manage_topics(db, tg, receiver, member):
+    tg.member = member
+    code = new_link_code(db)
+    tg.write(f"/link {code}")
+    receiver.fetch()
+    assert db.get("telegram_chat") is None and "Manage topics" in tg.said()[0][0]
+    tg.member = {"status": "administrator", "can_manage_topics": True}
+    tg.write(f"/link {code}")
+    receiver.fetch()
+    assert db.get("telegram_chat") == str(CHAT)
+
+
+def test_waits_without_rights(db, tg, linked, running, fake, deliverer):
+    tg.refuse["createForumTopic"] = (400, "Bad Request: not enough rights to create a topic")
+    fake.add(ME, "hi", "2026-01-01 10:00:00")
+    running.poll()
+    thread = threading.Thread(target=deliverer.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if db.get("telegram_blocked"):
+            break
+        time.sleep(0.05)
+    deliverer.stop()
+    thread.join(5)
+    deliverer.stopping.clear()
+    assert "Manage topics" in (db.get("telegram_blocked") or "")
+    for _ in range(6):  # however often it is tried
+        with pytest.raises(BotError):
+            deliverer.deliver()
+    tg.refuse.clear()
+    deliverer.deliver()
+    assert [t for t, _ in tg.said()] == ["hi"]
 
 
 def test_link_code_expires(db, tg, receiver):

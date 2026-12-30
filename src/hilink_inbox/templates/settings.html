@@ -20,6 +20,7 @@
 
   <section class="card">
     <h2>Telegram</h2>
+    {% if telegram.blocked %}<p class="error" role="alert">{{ telegram.blocked }}</p>{% endif %}
     {% if telegram.error %}<p class="error">{{ telegram.error }}</p>{% endif %}
     {% if telegram.chat %}
     <p>@{{ telegram.bot }} is linked to the group <strong>{{ telegram.title }}</strong>.{% if waiting %} {{ waiting }} waiting to be delivered.{% endif %}</p>

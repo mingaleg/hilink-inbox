@@ -250,7 +250,7 @@ def create_app(db: Db, worker: Worker, bot: Bot, background: bool = True) -> Fas
             request, "settings.html", modem=worker.status, clean_at=worker.clean_at, code=code, ok=ok, error=error,
             total=(db.one("SELECT count(*) AS n FROM messages") or {"n": 0})["n"],
             waiting=(db.one("SELECT count(*) AS n FROM deliveries") or {"n": 0})["n"],
-            telegram={k: db.get(f"telegram_{k}") for k in ("bot", "chat", "title", "error")},
+            telegram={k: db.get(f"telegram_{k}") for k in ("bot", "chat", "title", "error", "blocked")},
         )  # fmt: skip
 
     @app.post("/settings/token", dependencies=[Depends(signed_in)])
